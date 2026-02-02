@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>Dessert Curling Merge</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{background:#1a1a2e;display:flex;justify-content:center;align-items:center;height:100vh;overflow:hidden;font-family:sans-serif;touch-action:none}
+canvas{border-radius:8px;box-shadow:0 0 30px rgba(0,0,0,.5)}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+const W=390,H=700,WALL=10;
+const DANGER_Y=80;
+const LAUNCH_Y=H-50;
+const canvas=document.getElementById('c');
+const ctx=canvas.getContext('2d');
+canvas.width=W;canvas.height=H;
+
+canvas.style.width=Math.min(W,window.innerWidth-20)+'px';
+canvas.style.height=Math.min(H,window.innerHeight-20)+'px';
+
+// --- Asset preloading ---
+const ASSET_PATH='assets/';
+const TIER_FILES=[
+  'tier1-cookie.png','tier2-macaron.png','tier3-cupcake.png','tier4-donut.png',
+  'tier5-cake-slice.png','tier6-whole-cake.png','tier7-wedding-cake.png','tier8-grand-dessert.png'
+];
+const tierImages=[];
+const boardImg=new Image();
+boardImg.src=ASSET_PATH+'board-curling-lane.png';
+let assetsLoaded=0, totalAssets=TIER_FILES.length+1;
+
+function onAssetLoad(){
+  assetsLoaded++;
+  if(assetsLoaded>=totalAssets)loop();
+}
+boardImg.onload=onAssetLoad;
+boardImg.onerror=onAssetLoad;
+
+for(let i=0;i<TIER_FILES.length;i++){
+  const img=new Image();
+  img.src=ASSET_PATH+TIER_FILES[i];
+  img.onload=onAssetLoad;
+  img.onerror=onAssetLoad;
+  tierImages.push(img);
+}
+
+const TIERS=[
+  {name:'Cookie',color:'#ff6b6b',r:15,pts:1},
+  {name:'Macaron',color:'#ffa502',r:20,pts:3},
+  {name:'Cupcake',color:'#ff6348',r:26,pts:6},
+  {name:'Donut',color:'#e056a0',r:33,pts:10},
+  {name:'Cake Slice',color:'#7bed9f',r:40,pts:15},
+  {name:'Whole Cake',color:'#70a1ff',r:48,pts:21},
+  {name:'Wedding Cake',color:'#eccc68',r:57,pts:28},
+  {name:'Grand Dessert',color:'#a29bfe',r:67,pts:36},
+];
+
+// TOP-DOWN CURLING PHYSICS — no gravity, friction-based deceleration
+const ICE_FRICTION=0.025;  // per-frame velocity multiplier decay
+const LAUNCH_SPEED=-14;   // initial upward velocity (negative Y = screen up)
+const STOP_THRESHOLD=0.1;  // snap to zero below this
+
+let balls=[],score=0,gameOver=false;
+let nextTier=randTier(),cursorX=W/2,showCursor=true,launchCooldown=0;
+
+function randTier(){return Math.floor(Math.random()*4)}
+
+class Ball{
+  constructor(x,y,tier,vx,vy){
+    this.x=x;this.y=y;this.vx=vx||0;this.vy=vy||0;
+    this.tier=tier;this.r=TIERS[tier].r;
+    this.merged=false;this.age=0;
+    this.stopped=false;
+  }
+  update(){
+    if(this.stopped){this.age++;return;}
+
+    // Friction deceleration (top-down ice)
+    this.vx*=(1-ICE_FRICTION);
+    this.vy*=(1-ICE_FRICTION);
+
+    // Snap to stop
+    if(Math.abs(this.vx)<STOP_THRESHOLD)this.vx=0;
+    if(Math.abs(this.vy)<STOP_THRESHOLD)this.vy=0;
+    if(this.vx===0&&this.vy===0){this.stopped=true;this.age++;return;}
+
+    this.x+=this.vx;this.y+=this.vy;
+
+    // Wall clamping — NO bounce, just stop at edge
+    if(this.x-this.r<WALL){this.x=WALL+this.r;this.vx=0;}
+    if(this.x+this.r>W-WALL){this.x=W-WALL-this.r;this.vx=0;}
+    if(this.y-this.r<WALL){this.y=WALL+this.r;this.vy=0;}
+    if(this.y+this.r>H-WALL){this.y=H-WALL-this.r;this.vy=0;}
+
+    this.age++;
+  }
+  draw(){
+    const t=TIERS[this.tier];
+    const img=tierImages[this.tier];
+    if(img&&img.complete&&img.naturalWidth>0){
+      const s=this.r*2;
+      ctx.drawImage(img,this.x-this.r,this.y-this.r,s,s);
+    }else{
+      ctx.beginPath();ctx.arc(this.x,this.y,this.r,0,Math.PI*2);
+      ctx.fillStyle=t.color;ctx.fill();
+      ctx.strokeStyle='rgba(255,255,255,0.3)';ctx.lineWidth=2;ctx.stroke();
+      ctx.fillStyle='#fff';ctx.font=`${this.r*.6}px sans-serif`;
+      ctx.textAlign='center';ctx.textBaseline='middle';
+      ctx.fillText(t.name,this.x,this.y);
+    }
+  }
+}
+
+function resolveCollisions(){
+  for(let i=0;i<balls.length;i++){
+    for(let j=i+1;j<balls.length;j++){
+      const a=balls[i],b=balls[j];
+      if(a.merged||b.merged)continue;
+      const dx=b.x-a.x,dy=b.y-a.y;
+      let dist=Math.sqrt(dx*dx+dy*dy);
+      const minD=a.r+b.r;
+      if(dist<minD){
+        // Same tier → merge
+        if(a.tier===b.tier&&a.tier<TIERS.length-1){
+          const nx=(a.x+b.x)/2,ny=(a.y+b.y)/2;
+          const newB=new Ball(nx,ny,a.tier+1,0,0);
+          newB.stopped=true;
+          balls.push(newB);
+          a.merged=b.merged=true;
+          score+=TIERS[a.tier+1].pts;
+          continue;
+        }
+        // Different tier → momentum transfer (curling-style push)
+        if(dist===0)dist=0.1;
+        const overlap=(minD-dist)/2;
+        const nx=dx/dist,ny=dy/dist;
+        // Push apart just enough to not overlap
+        a.x-=nx*overlap;a.y-=ny*overlap;
+        b.x+=nx*overlap;b.y+=ny*overlap;
+        // Determine which is the slider (faster) and which is the target
+        const aSpd=Math.sqrt(a.vx*a.vx+a.vy*a.vy);
+        const bSpd=Math.sqrt(b.vx*b.vx+b.vy*b.vy);
+        let slider,hit;
+        if(aSpd>=bSpd){slider=a;hit=b;}else{slider=b;hit=a;} 
+        // Project slider velocity onto collision normal
+        const sNx=nx*(slider===a?1:-1), sNy=ny*(slider===a?1:-1);
+        const dot=slider.vx*sNx+slider.vy*sNy;
+        // Transfer momentum along normal
+        hit.vx+=sNx*dot*0.7;
+        hit.vy+=sNy*dot*0.7;
+        slider.vx-=sNx*dot*0.9;
+        slider.vy-=sNy*dot*0.9;
+        // Both items are now moving
+        hit.stopped=false;
+        slider.stopped=false;
+      }
+    }
+  }
+  balls=balls.filter(b=>!b.merged);
+}
+
+function checkGameOver(){
+  // Game over disabled for now
+}
+
+function launch(){
+  if(gameOver||launchCooldown>0)return;
+  const b=new Ball(cursorX,LAUNCH_Y,nextTier,0,LAUNCH_SPEED);
+  balls.push(b);
+  nextTier=randTier();
+  launchCooldown=45;
+  showCursor=false;
+}
+
+function drawBackground(){
+  if(boardImg.complete&&boardImg.naturalWidth>0){
+    ctx.drawImage(boardImg,0,0,W,H);
+  }else{
+    ctx.fillStyle='#16213e';ctx.fillRect(0,0,W,H);
+  }
+  // walls
+  ctx.fillStyle='rgba(15,52,96,0.7)';
+  ctx.fillRect(0,0,WALL,H);ctx.fillRect(W-WALL,0,WALL,H);
+  ctx.fillRect(0,0,W,WALL);
+  ctx.fillRect(0,H-WALL,W,WALL);
+}
+
+function loop(){
+  drawBackground();
+
+  // danger zone at TOP
+  ctx.strokeStyle='rgba(255,0,0,0.4)';ctx.setLineDash([8,6]);
+  ctx.beginPath();ctx.moveTo(WALL,DANGER_Y);ctx.lineTo(W-WALL,DANGER_Y);ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.fillStyle='rgba(255,0,0,0.07)';
+  ctx.fillRect(WALL,WALL,W-WALL*2,DANGER_Y-WALL);
+
+  // launch rail at BOTTOM
+  ctx.fillStyle='rgba(255,255,255,0.08)';
+  ctx.fillRect(WALL,LAUNCH_Y-15,W-WALL*2,30);
+
+  if(!gameOver){
+    if(launchCooldown>0)launchCooldown--;
+    if(launchCooldown===0)showCursor=true;
+    // cursor / preview at bottom
+    if(showCursor){
+      const t=TIERS[nextTier];
+      const img=tierImages[nextTier];
+      ctx.globalAlpha=0.5;
+      if(img&&img.complete&&img.naturalWidth>0){
+        const s=t.r*2;
+        ctx.drawImage(img,cursorX-t.r,LAUNCH_Y-t.r,s,s);
+      }else{
+        ctx.beginPath();ctx.arc(cursorX,LAUNCH_Y,t.r,0,Math.PI*2);
+        ctx.fillStyle=t.color;ctx.fill();
+      }
+      ctx.globalAlpha=1;
+      // guide line upward
+      ctx.strokeStyle='rgba(255,255,255,0.15)';ctx.setLineDash([4,4]);
+      ctx.beginPath();ctx.moveTo(cursorX,LAUNCH_Y-t.r);ctx.lineTo(cursorX,WALL);ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    for(const b of balls)b.update();
+    for(let i=0;i<3;i++)resolveCollisions();
+    checkGameOver();
+  }
+
+  for(const b of balls)b.draw();
+
+  // HUD
+  ctx.fillStyle='#fff';ctx.font='bold 20px sans-serif';ctx.textAlign='left';
+  ctx.fillText('Score: '+score,WALL+8,DANGER_Y+28);
+  ctx.font='14px sans-serif';ctx.fillText('Next:',W-100,DANGER_Y+22);
+  const nt=TIERS[nextTier];
+  const nImg=tierImages[nextTier];
+  if(nImg&&nImg.complete&&nImg.naturalWidth>0){
+    ctx.drawImage(nImg,W-50,DANGER_Y+6,28,28);
+  }else{
+    ctx.font='18px sans-serif';ctx.textAlign='center';
+    ctx.fillText(nt.name,W-30,DANGER_Y+24);
+  }
+
+  ctx.fillStyle='rgba(255,255,255,0.3)';ctx.font='12px sans-serif';ctx.textAlign='center';
+  ctx.fillText('↑ drag & release to launch ↑',W/2,H-14);
+
+  if(gameOver){
+    ctx.fillStyle='rgba(0,0,0,0.6)';ctx.fillRect(0,0,W,H);
+    ctx.fillStyle='#fff';ctx.font='bold 36px sans-serif';ctx.textAlign='center';
+    ctx.fillText('GAME OVER',W/2,H/2-20);
+    ctx.font='20px sans-serif';
+    ctx.fillText('Score: '+score,W/2,H/2+20);
+    ctx.font='16px sans-serif';ctx.fillStyle='#aaa';
+    ctx.fillText('Tap to restart',W/2,H/2+55);
+  }
+
+  requestAnimationFrame(loop);
+}
+
+// Input
+function getX(e){
+  const rect=canvas.getBoundingClientRect();
+  const clientX=e.touches?e.touches[0].clientX:e.clientX;
+  return (clientX-rect.left)/(rect.width)*W;
+}
+
+let pointerDown=false;
+canvas.addEventListener('mousedown',e=>{
+  if(gameOver){gameOver=false;balls=[];score=0;return}
+  pointerDown=true;cursorX=Math.max(WALL+20,Math.min(W-WALL-20,getX(e)));
+});
+canvas.addEventListener('mousemove',e=>{
+  if(pointerDown||!gameOver)cursorX=Math.max(WALL+20,Math.min(W-WALL-20,getX(e)));
+});
+canvas.addEventListener('mouseup',()=>{if(pointerDown){pointerDown=false;launch()}});
+
+canvas.addEventListener('touchstart',e=>{
+  e.preventDefault();
+  if(gameOver){gameOver=false;balls=[];score=0;return}
+  pointerDown=true;cursorX=Math.max(WALL+20,Math.min(W-WALL-20,getX(e)));
+},{passive:false});
+canvas.addEventListener('touchmove',e=>{
+  e.preventDefault();
+  if(pointerDown)cursorX=Math.max(WALL+20,Math.min(W-WALL-20,getX(e)));
+},{passive:false});
+canvas.addEventListener('touchend',e=>{
+  e.preventDefault();
+  if(pointerDown){pointerDown=false;launch()}
+},{passive:false});
+</script>
+</body>
+</html>
